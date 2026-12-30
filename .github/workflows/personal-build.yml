@@ -1,0 +1,53 @@
+name: Personal APK build
+on:
+  push:
+    branches: [codex-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: aarch64-linux-android
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: '0.12.8'
+          python-version: '3.12'
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+          NDK_VERSION=$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          uv sync --locked --managed-python --project wekit-zygisk --all-groups
+          echo "$GITHUB_WORKSPACE/wekit-zygisk/.venv/bin" >> "$GITHUB_PATH"
+          chmod +x gradlew x
+      - name: Build both release APKs
+        run: ./x build --release
+      - name: Verify APKs
+        run: |
+          for flavor in standard legacy; do
+            apk="app/build/outputs/apk/$flavor/release/app-$flavor-release.apk"
+            uv run --no-sync --project wekit-zygisk python .github/scripts/verify-dual-apk.py --check-installer "$apk"
+            "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --verbose --print-certs "$apk"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wekit-personal-apks
+          path: app/build/outputs/apk/*/release/*.apk
+          if-no-files-found: error
